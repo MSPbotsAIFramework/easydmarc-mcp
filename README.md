@@ -128,12 +128,12 @@ internally, once per API call, discarding the token immediately after —
 see `src/easydmarc_mcp/api_client.py` for the exact exchange and why it's
 never cached.
 
-### HEADER 授权参数说明
+### HEADER authentication parameters
 
-| Header | 类型 | 是否必填 | 默认值 | 枚举值 | 字段描述 | Example |
+| Header | Type | Required | Default | Allowed values | Description | Example |
 |---|---|---|---|---|---|---|
-| `X-EasyDMARC-Client-Id` | string | 是 | 无 | 无 | EasyDMARC Account Console 里的 API Client ID（长期凭据） | `api.JRd7Z4qk...` |
-| `X-EasyDMARC-Client-Secret` | string | 是 | 无 | 无 | 对应的 API Client Secret（长期凭据） | `Szt832kHiY...` |
+| `X-EasyDMARC-Client-Id` | string | Yes | None | None | API Client ID from the EasyDMARC Account Console (long-lived credential) | `api.JRd7Z4qk...` |
+| `X-EasyDMARC-Client-Secret` | string | Yes | None | None | The corresponding API Client Secret (long-lived credential) | `Szt832kHiY...` |
 
 Missing either header returns `401`:
 ```json
@@ -145,21 +145,21 @@ Missing either header returns `401`:
 }
 ```
 
-**认证机制**：本服务收到这两个凭据后，自己去调 `POST https://api2.easydmarc.com/auth/token`（表单参数 `client_id`/`client_secret`，注意 token 端点的 host 跟业务 API 的 host 不是同一个——这是 EasyDMARC 官方 OpenAPI 规范里 `/auth/token` 路径的 `servers` 覆盖字段明确写的，不是猜的）换出真正的 bearer token，再拿这个 token 去调实际接口。**每次调用都重新换一次 token，从不缓存**——多租户场景下缓存 token 容易在并发请求间串号，多一次 HTTP 往返换取完全无状态是划算的取舍（`oitvoip-mcp`/`ingrammicro-mcp`/`action1-mcp` 都是这个模式）。
+**Authentication mechanism**: after receiving these two credentials, this service itself calls `POST https://api2.easydmarc.com/auth/token` (form parameters `client_id`/`client_secret`; note that the host of the token endpoint is not the same as the host of the business API; this is stated explicitly in the `servers` override field for the `/auth/token` path in EasyDMARC's official OpenAPI spec, not guessed) to exchange them for the real bearer token, then uses that token to call the actual endpoints. **A fresh token is exchanged on every call and is never cached**: in multi-tenant scenarios a cached token can easily get mixed up between concurrent requests, and one extra HTTP round trip in exchange for being completely stateless is a worthwhile trade-off (`oitvoip-mcp`/`ingrammicro-mcp`/`action1-mcp` all use this pattern).
 
 ## Environment Variables
 
-| Variable | 类型 | 是否必填 | 默认值 | 说明 |
+| Variable | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `MCP_TRANSPORT` | string | 否 | `stdio` | `http`（生产）或 `stdio`（本地开发） |
-| `MCP_HTTP_PORT` | int | 否 | `8080` | HTTP 监听端口 |
-| `MCP_HTTP_HOST` | string | 否 | `0.0.0.0` | HTTP 监听地址 |
-| `AUTH_MODE` | string | 否 | `gateway` | `gateway`（生产，逐请求从 Header 取凭据）或 `env`（仅本地开发，共享单一凭据） |
-| `EASYDMARC_CLIENT_ID` | string | 仅 `env` 模式必填 | 无 | 共享 Client ID（仅本地开发） |
-| `EASYDMARC_CLIENT_SECRET` | string | 仅 `env` 模式必填 | 无 | 共享 Client Secret（仅本地开发） |
-| `EASYDMARC_BASE_URL` | string | 否 | `https://api2.easydmarc.com` | EasyDMARC 业务 API 基础 URL。整个公开 API（含 token 交换）都由 `api2.easydmarc.com` 提供服务；`api.easydmarc.com` 能解析但没有注册任何路由 |
-| `EASYDMARC_CLIENT_ID_HEADER` | string | 否 | `X-EasyDMARC-Client-Id` | gateway 模式下承载 Client ID 的 Header 名 |
-| `EASYDMARC_CLIENT_SECRET_HEADER` | string | 否 | `X-EasyDMARC-Client-Secret` | gateway 模式下承载 Client Secret 的 Header 名 |
+| `MCP_TRANSPORT` | string | No | `stdio` | `http` (production) or `stdio` (local development) |
+| `MCP_HTTP_PORT` | int | No | `8080` | HTTP listen port |
+| `MCP_HTTP_HOST` | string | No | `0.0.0.0` | HTTP listen address |
+| `AUTH_MODE` | string | No | `gateway` | `gateway` (production, credentials taken from headers per request) or `env` (local development only, a single shared credential) |
+| `EASYDMARC_CLIENT_ID` | string | Required in `env` mode only | None | Shared Client ID (local development only) |
+| `EASYDMARC_CLIENT_SECRET` | string | Required in `env` mode only | None | Shared Client Secret (local development only) |
+| `EASYDMARC_BASE_URL` | string | No | `https://api2.easydmarc.com` | EasyDMARC business API base URL. The entire public API (including token exchange) is served by `api2.easydmarc.com`; `api.easydmarc.com` resolves but has no routes registered |
+| `EASYDMARC_CLIENT_ID_HEADER` | string | No | `X-EasyDMARC-Client-Id` | Header name carrying the Client ID in gateway mode |
+| `EASYDMARC_CLIENT_SECRET_HEADER` | string | No | `X-EasyDMARC-Client-Secret` | Header name carrying the Client Secret in gateway mode |
 
 ## MCP Endpoint
 
@@ -168,39 +168,39 @@ Missing either header returns `401`:
 
 ## Tool List
 
-| Category | Tool | 功能 | 方法+路径 | 主要参数 |
+| Category | Tool | Description | Method + path | Main parameters |
 |---|---|---|---|---|
-| organizations | `easydmarc_list_organizations` | 列出该 partner 下的客户组织 | GET /v1/organizations | page, limit, order |
-| organizations | `easydmarc_get_organization` | 按 ID 获取一个组织详情 | GET /v1/organizations/{id} | organization_id(必填) |
-| domains | `easydmarc_list_domains` | 列出某组织下已接入的域名 | GET /v1/domains | organization_id(必填), page, page_size |
-| domains | `easydmarc_get_domains_overview` | 列出域名并附带 DMARC policy 与 SPF/DKIM/DMARC/BIMI 记录校验状态、流量与合规率 | POST /v1/domains/overview | organization_id(必填), start_date(必填, MM/DD/YYYY), end_date(必填, MM/DD/YYYY), page, page_size(≤50), filters |
-| domains | `easydmarc_get_domain` | 获取单个域名的接入详情 | GET /v1/domains/{domain} | organization_id(必填), domain(必填) |
-| domains | `easydmarc_create_domain` | 接入新域名 | POST /v1/domains | organization_id(必填), domain(必填), type, group_id |
-| domains | `easydmarc_update_domain` | 部分更新域名类型/分组 | PATCH /v1/domains/{domain} | domain(必填), domain_name, type, group_id |
-| domains | `easydmarc_delete_domain` | 移除域名（破坏性，需 confirm=true） | DELETE /v1/domains/{domain} | organization_id(必填), domain(必填), confirm(必填) |
-| domains | `easydmarc_get_domain_setup` | 获取应发布的 DMARC DNS 记录 | GET /v1/domains/{domain}/setup | organization_id(必填), domain(必填), record_type(必填, CNAME\|TXT) |
-| domains | `easydmarc_verify_domain_setup` | 触发验证域名记录是否已生效（⚠️ 官方文档标注"Not available yet"） | POST /v1/domains/{domain}/setup | domain(必填), managed, tags |
-| dns lookup | `easydmarc_lookup_dmarc` | 实时查询域名当前 DMARC 记录 | GET /v1/dns-lookup/dmarc | domain(必填), recommended_rua, skip_our_addresses |
-| dns lookup | `easydmarc_lookup_spf` | 实时解析 SPF 记录完整 include 链 | POST /v1/dns-lookup/spf | domain(必填), max_age_ms |
-| dns lookup | `easydmarc_lookup_spf_result` | 实时查询 SPF 校验结果摘要（含10次查找上限判定） | POST /v1/dns-lookup/spf/lookup-result | domain(必填), max_age_ms |
-| dns lookup | `easydmarc_lookup_dkim` | 实时查询指定 selector 的 DKIM 记录 | GET /v1/dns-lookup/dkim | domain(必填), selectors(必填) |
-| dns lookup | `easydmarc_lookup_bimi` | 实时查询 BIMI 记录 | GET /v1/dns-lookup/bimi | domain(必填), max_age_ms |
-| dns lookup | `easydmarc_lookup_tls_rpt` | 实时查询 TLS-RPT 记录 | GET /v1/dns-lookup/tls-rpt | domain(必填), max_age_ms |
-| dns lookup | `easydmarc_lookup_mta_sts` | 实时查询并校验 MTA-STS 记录+策略文件 | GET /v1/dns-lookup/mta-sts | domain(必填), max_age_ms |
-| rua reports | `easydmarc_get_rua_reports` | 列出原始 RUA(聚合)报告记录 | POST /v1/dmarc/rua/reports | organization_id(必填), domain_names(必填), report_type(必填), date_from(必填), date_to(必填) |
-| rua reports | `easydmarc_get_rua_report` | 按 UUID 获取单条 RUA 报告 | GET /v1/dmarc/rua/reports/{id} | organization_id(必填), report_id(必填) |
-| rua reports | `easydmarc_get_rua_auth_pass_rates` | 获取 SPF/DKIM 认证通过率 | POST /v1/dmarc/rua/auth-pass-rates | organization_id(必填), domains_with_report_types(必填), date_from(必填), date_to(必填) |
-| rua reports | `easydmarc_get_rua_volume` | 获取邮件总量（按字段分组） | POST /v1/dmarc/rua/volume | organization_id(必填), domains_with_report_types(必填), date_from(必填), date_to(必填) |
-| rua reports | `easydmarc_get_rua_volume_history` | 获取按天/周/月分桶的邮件量趋势 | POST /v1/dmarc/rua/volume-history | organization_id(必填), domains_with_report_types(必填), date_from(必填), date_to(必填) |
-| failure reports | `easydmarc_get_failure_reports` | 列出 RUF(取证)失败报告 | GET /v1/dmarc/failure-reports | organization_id(必填), domains(必填) |
-| failure reports | `easydmarc_get_failure_report` | 按 ID 获取单条失败报告详情 | GET /v1/dmarc/failure-reports/{id} | organization_id(必填), report_id(必填) |
-| failure reports | `easydmarc_get_failure_report_aggregates` | 按维度聚合失败报告统计（谁发的失败邮件最多） | GET /v1/dmarc/failure-reports/aggregates | organization_id(必填), domains(必填), dimensions(必填) |
+| organizations | `easydmarc_list_organizations` | List the customer organizations under this partner | GET /v1/organizations | page, limit, order |
+| organizations | `easydmarc_get_organization` | Get one organization's details by ID | GET /v1/organizations/{id} | organization_id(required) |
+| domains | `easydmarc_list_domains` | List the domains onboarded under an organization | GET /v1/domains | organization_id(required), page, page_size |
+| domains | `easydmarc_get_domains_overview` | List domains with the DMARC policy, SPF/DKIM/DMARC/BIMI record validation status, traffic, and compliance rate | POST /v1/domains/overview | organization_id(required), start_date(required, MM/DD/YYYY), end_date(required, MM/DD/YYYY), page, page_size(≤50), filters |
+| domains | `easydmarc_get_domain` | Get a single domain's onboarding details | GET /v1/domains/{domain} | organization_id(required), domain(required) |
+| domains | `easydmarc_create_domain` | Onboard a new domain | POST /v1/domains | organization_id(required), domain(required), type, group_id |
+| domains | `easydmarc_update_domain` | Partially update a domain's type/group | PATCH /v1/domains/{domain} | domain(required), domain_name, type, group_id |
+| domains | `easydmarc_delete_domain` | Remove a domain (destructive, requires confirm=true) | DELETE /v1/domains/{domain} | organization_id(required), domain(required), confirm(required) |
+| domains | `easydmarc_get_domain_setup` | Get the DMARC DNS records that should be published | GET /v1/domains/{domain}/setup | organization_id(required), domain(required), record_type(required, CNAME\|TXT) |
+| domains | `easydmarc_verify_domain_setup` | Trigger verification of whether the domain records have taken effect (⚠️ the official docs mark it "Not available yet") | POST /v1/domains/{domain}/setup | domain(required), managed, tags |
+| dns lookup | `easydmarc_lookup_dmarc` | Look up the domain's current DMARC record in real time | GET /v1/dns-lookup/dmarc | domain(required), recommended_rua, skip_our_addresses |
+| dns lookup | `easydmarc_lookup_spf` | Resolve the full SPF include chain in real time | POST /v1/dns-lookup/spf | domain(required), max_age_ms |
+| dns lookup | `easydmarc_lookup_spf_result` | Look up the SPF validation result summary in real time (including the 10-lookup limit check) | POST /v1/dns-lookup/spf/lookup-result | domain(required), max_age_ms |
+| dns lookup | `easydmarc_lookup_dkim` | Look up the DKIM record for a given selector in real time | GET /v1/dns-lookup/dkim | domain(required), selectors(required) |
+| dns lookup | `easydmarc_lookup_bimi` | Look up the BIMI record in real time | GET /v1/dns-lookup/bimi | domain(required), max_age_ms |
+| dns lookup | `easydmarc_lookup_tls_rpt` | Look up the TLS-RPT record in real time | GET /v1/dns-lookup/tls-rpt | domain(required), max_age_ms |
+| dns lookup | `easydmarc_lookup_mta_sts` | Look up and validate the MTA-STS record + policy file in real time | GET /v1/dns-lookup/mta-sts | domain(required), max_age_ms |
+| rua reports | `easydmarc_get_rua_reports` | List raw RUA (aggregate) report records | POST /v1/dmarc/rua/reports | organization_id(required), domain_names(required), report_type(required), date_from(required), date_to(required) |
+| rua reports | `easydmarc_get_rua_report` | Get a single RUA report by UUID | GET /v1/dmarc/rua/reports/{id} | organization_id(required), report_id(required) |
+| rua reports | `easydmarc_get_rua_auth_pass_rates` | Get SPF/DKIM authentication pass rates | POST /v1/dmarc/rua/auth-pass-rates | organization_id(required), domains_with_report_types(required), date_from(required), date_to(required) |
+| rua reports | `easydmarc_get_rua_volume` | Get total mail volume (grouped by field) | POST /v1/dmarc/rua/volume | organization_id(required), domains_with_report_types(required), date_from(required), date_to(required) |
+| rua reports | `easydmarc_get_rua_volume_history` | Get the mail volume trend bucketed by day/week/month | POST /v1/dmarc/rua/volume-history | organization_id(required), domains_with_report_types(required), date_from(required), date_to(required) |
+| failure reports | `easydmarc_get_failure_reports` | List RUF (forensic) failure reports | GET /v1/dmarc/failure-reports | organization_id(required), domains(required) |
+| failure reports | `easydmarc_get_failure_report` | Get a single failure report's details by ID | GET /v1/dmarc/failure-reports/{id} | organization_id(required), report_id(required) |
+| failure reports | `easydmarc_get_failure_report_aggregates` | Aggregate failure report statistics by dimension (who sent the most failing mail) | GET /v1/dmarc/failure-reports/aggregates | organization_id(required), domains(required), dimensions(required) |
 
-`easydmarc_get_rua_*` 五个工具全部按组织隔离：EasyDMARC 对缺 `organizationId` 的请求一律回 422（`details` 里点名该字段），所以 `organization_id` 是必填，先用 `easydmarc_list_organizations` 取。
+All five `easydmarc_get_rua_*` tools are isolated per organization: EasyDMARC replies 422 to any request missing `organizationId` (`details` names the field), so `organization_id` is required; get it first with `easydmarc_list_organizations`.
 
-`easydmarc_get_rua_*` 四个分析类工具的 `filters` 参数、`easydmarc_get_rua_volume*` 的 `group_by_fields` 等高级过滤/分组字段，本工具未做完整枚举校验，透传给 EasyDMARC API 自身校验——详见下方 Known Gaps。
+For the `filters` parameter of the four `easydmarc_get_rua_*` analytics tools and advanced filter/grouping fields such as `group_by_fields` of `easydmarc_get_rua_volume*`, this tool does not do full enum validation and passes them through for EasyDMARC's API to validate itself; see Known Gaps below.
 
-## 测试示例
+## Test Example
 
 ```bash
 # Health check
