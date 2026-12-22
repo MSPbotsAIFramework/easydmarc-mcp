@@ -138,7 +138,7 @@ def _expected_path(op):
     path = op["path"]
     for p in op["params"]:
         if p["loc"] == "path":
-            path = path.replace("{" + p["wire"] + "}", quote(str(_val(p)), safe=""))
+            path = path.replace("{" + p["wire"] + "}", quote(str(_val(p)), safe="/" if p.get("slash") else ""))
     return EXPECT(path)
 
 
@@ -155,6 +155,9 @@ async def test_tool(name):
     assert req.method == op["method"]
     assert req.url.path == _expected_path(op)
     for p in op["params"]:
+        if p["loc"] == "header":
+            assert req.headers[p["wire"]] == str(_val(p)), p["wire"]
+            continue
         if p["loc"] != "query":
             continue
         v = _val(p)
@@ -173,7 +176,7 @@ async def test_tool(name):
         elif op["body"]["kind"] == "multipart":
             assert b"multipart/form-data" in req.headers["content-type"].encode() and b'name="k"' in req.content
         elif op["body"]["kind"] == "form":
-            assert dict(httpx.QueryParams(req.content.decode())) == {"k": "v"} or b
+            assert dict(httpx.QueryParams(req.content.decode())) == {"k": "v"}
         else:
             assert req.content == b.encode()
     else:
@@ -187,7 +190,7 @@ async def test_gating_and_meta(name):
     op = BY[name]
     app = _app(grant=None)
     tool = app._tool_manager.get_tool(name)
-    gated = op["cls"] != "read"
+    gated = True
     assert tool.meta["requiresExplicitGrant"] is gated
     assert tool.annotations.readOnlyHint is (op["cls"] in ("read", "restricted_read"))
     if op["method"] == "DELETE":
@@ -219,7 +222,7 @@ async def test_error_envelope(name):
                 return_value=httpx.Response(status, json={"message": "boom"}))
             data = json.loads(_text(await app.call_tool(name, _args(op))))
         assert data["error"]["code"] == code and data["error"]["http_status"] == status
-        assert data["error"]["retryable"] is (status != 404)
+        assert data["error"]["retryable"] is (status != 404 and op["method"] == "GET")
 
 
 def test_registry_complete_and_unique():
@@ -256,6 +259,6 @@ async def test_path_param_injection_rejected():
 
 def test_default_registration_hides_gated_tools():
     app = FastMCP("t")
-    G.register(app, FACTORY)  # no grant gate -> only ordinary reads are visible
+    G.register(app, FACTORY)  # no grant gate -> nothing generated is visible (reads included)
     names = {t.name for t in app._tool_manager.list_tools()}
-    assert names == {o["name"] for o in OPS if o["cls"] == "read"}
+    assert names == set()

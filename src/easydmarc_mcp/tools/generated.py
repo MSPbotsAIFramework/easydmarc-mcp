@@ -1,7 +1,7 @@
 """Registrar for spec-generated tools (see generated_ops.py).
 
-Ordinary reads are plain read-only tools; the others are NOT registered at all unless the server
-passes a check_grant callable (the grant gate). restricted_read / write / high_risk tools carry
+Every generated tool (reads included) is NOT registered at all unless the server
+passes a check_grant callable (the grant gate). All classes carry
 _meta.requiresExplicitGrant=true and refuse to run unless check_grant(tool_name) is True;
 write and high_risk tools additionally need confirm=true. Responses are trimmed.
 """
@@ -15,6 +15,11 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from .generated_ops import OPS
+from . import generated_ops as _gops
+
+# optional vendor-wide extra parameter on every tool, e.g. {"name": "organization_id", "kwarg": "organization_id", "desc": "..."};
+# passed to client.request(<kwarg>=value) when set.
+EXTRA_PARAM = getattr(_gops, "EXTRA_PARAM", None)
 
 MAX_CHARS = 24000
 MAX_ITEMS = 50
@@ -82,7 +87,7 @@ def _ptype(p):
 
 
 def _build_fn(op, client_factory, check_grant):
-    gated = op["cls"] != "read"
+    gated = True  # every generated tool is off by default (lead supplement 2026-12-22 11:45), reads included
     confirm_needed = op["cls"] in ("write", "high_risk")
     sig = []
     for p in op["params"]:
@@ -94,6 +99,10 @@ def _build_fn(op, client_factory, check_grant):
             sig.append(inspect.Parameter(p["py"], inspect.Parameter.KEYWORD_ONLY, annotation=ann))
         else:
             sig.append(inspect.Parameter(p["py"], inspect.Parameter.KEYWORD_ONLY, default=None, annotation=ann | None))
+    if EXTRA_PARAM and EXTRA_PARAM["name"] not in {p["py"] for p in op["params"]}:
+        sig.append(inspect.Parameter(
+            EXTRA_PARAM["name"], inspect.Parameter.KEYWORD_ONLY, default=None,
+            annotation=Annotated[str, Field(description=EXTRA_PARAM["desc"])] | None))
     b = op["body"]
     if b:
         bt = {"json": dict[str, Any] | list[Any], "form": dict[str, Any], "multipart": dict[str, Any], "text": str}[b["kind"]]
@@ -116,16 +125,18 @@ def _build_fn(op, client_factory, check_grant):
         client = client_factory()
         if client is None:
             return error_envelope("not_configured", "No credentials configured for this vendor.")
-        path, query = op["path"], {}
+        path, query, hdrs = op["path"], {}, {}
         for p in op["params"]:
             v = kw.get(p["py"])
             if v is None:
                 continue
             if p["loc"] == "path":
                 s = str(v)
-                if s in ("", ".", "..") or "/" in s:
+                if s in ("", ".", "..") or ("/" in s and not p.get("slash")) or (p.get("slash") and ".." in s.split("/")):
                     return error_envelope("invalid_argument", f"Invalid value for {p['wire']}")
-                path = path.replace("{" + p["wire"] + "}", quote(s, safe=""))
+                path = path.replace("{" + p["wire"] + "}", quote(s, safe="/" if p.get("slash") else ""))
+            elif p["loc"] == "header":
+                hdrs[p["wire"]] = str(v)
             else:
                 if isinstance(v, bool):
                     v = "true" if v else "false"
@@ -134,6 +145,10 @@ def _build_fn(op, client_factory, check_grant):
                 query[p["wire"]] = v
         body = kw.get("body")
         kwargs: dict[str, Any] = {"params": query or None}
+        if hdrs:
+            kwargs["headers"] = hdrs
+        if EXTRA_PARAM and kw.get(EXTRA_PARAM["name"]) is not None and EXTRA_PARAM["name"] not in {p["py"] for p in op["params"]}:
+            kwargs[EXTRA_PARAM["kwarg"]] = kw[EXTRA_PARAM["name"]]
         if b and body is not None:
             if b["kind"] == "json":
                 kwargs["json_body"] = body
@@ -156,7 +171,7 @@ def _build_fn(op, client_factory, check_grant):
             msg = str(exc)
             if op["method"] != "GET":
                 msg = "Could not confirm the change. Verify before retrying."
-            return error_envelope(code, msg, st == 429 or st >= 500, st)
+            return error_envelope(code, msg, op["method"] == "GET" and (st == 429 or st >= 500), st)
         if data is None:
             return json.dumps({"ok": True})
         return render(data)
@@ -171,11 +186,11 @@ def register(mcp, client_factory, *, check_grant=None, existing=()):
     for op in OPS:
         if op["name"] in existing:
             continue
-        if op["cls"] != "read" and check_grant is None:
-            continue  # restricted reads / writes / high-risk are only registered behind a grant gate
-        gated = op["cls"] != "read"
+        if check_grant is None:
+            continue  # all generated tools (reads too) are only registered behind the grant gate
+        gated = True
         meta = {"category": "generated", "tags": ["generated", op["cls"]], "requiresExplicitGrant": gated}
-        note = {"read": "", "restricted_read": " [restricted read: needs explicit grant]",
+        note = {"read": " [needs explicit grant]", "restricted_read": " [restricted read: needs explicit grant]",
                 "write": " [write: needs explicit grant + confirm=true]",
                 "high_risk": " [high risk: needs explicit grant + confirm=true]"}[op["cls"]]
         mcp.add_tool(

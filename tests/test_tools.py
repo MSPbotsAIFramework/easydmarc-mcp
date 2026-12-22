@@ -93,7 +93,7 @@ async def test_tools_list_snapshot():
 
     generated = {o["name"] for o in OPS}
     assert names - generated == set(EXPECTED_TOOLS), f"unexpected tool set: {names - generated}"
-    assert names & generated == {o["name"] for o in OPS if o["cls"] == "read"}  # gated ones need a grant gate
+    assert not (names & generated)  # generated tools are default-off (need check_grant)
     # Keep the fleet-wide function-declaration budget in mind (see README
     # Known Gaps) — this MCP should stay well under it on its own.
     assert len(names - generated) <= 30
