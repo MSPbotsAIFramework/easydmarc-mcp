@@ -71,6 +71,8 @@ def _ann(op):
 def _ptype(p):
     t = p["type"]
     if t == "array":
+        if p.get("enum"):
+            return list[Literal[tuple(p["enum"])]]
         return list[_PY.get(p["item"] or "string", str)]
     if p.get("enum") and t == "string":
         return Literal[tuple(p["enum"])]

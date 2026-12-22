@@ -94,11 +94,13 @@ BY = {o["name"]: o for o in OPS}
 
 
 def _val(p):
-    if p.get("enum"):
-        return p["enum"][0]
     t = p["type"]
     if t == "array":
+        if p.get("enum"):
+            return [p["enum"][0]]
         return {"string": ["a", "b"], "integer": [1, 2], "number": [1.5], "boolean": [True]}.get(p["item"], [{"k": "v"}])
+    if p.get("enum"):
+        return p["enum"][0]
     return {"string": "v1", "integer": 7, "number": 1.5, "boolean": True, "object": {"k": "v"}}[t]
 
 
