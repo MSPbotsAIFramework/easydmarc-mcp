@@ -89,10 +89,14 @@ async def test_tools_list_snapshot():
     mcp = create_mcp_server(Settings())
     tools = await mcp.list_tools()
     names = {t.name for t in tools}
-    assert names == set(EXPECTED_TOOLS), f"unexpected tool set: {names}"
+    from easydmarc_mcp.tools.generated_ops import OPS
+
+    generated = {o["name"] for o in OPS}
+    assert names - generated == set(EXPECTED_TOOLS), f"unexpected tool set: {names - generated}"
+    assert not (names & generated)  # generated tools are default-off (need check_grant)
     # Keep the fleet-wide function-declaration budget in mind (see README
     # Known Gaps) — this MCP should stay well under it on its own.
-    assert len(names) <= 30
+    assert len(names - generated) <= 30
 
     by_name = {t.name: t for t in tools}
     for name, (expected_required, expected_hints) in EXPECTED_TOOLS.items():

@@ -78,14 +78,43 @@ def _format_error_details(details: Any) -> str:
     return " | ".join(part for part in parts if part)
 
 
+# POST endpoints that only read (query bodies); everything else sent as POST is a write.
+_POST_READS = frozenset({
+    "/v1/domains/overview",
+    "/v1/dns-lookup/spf",
+    "/v1/dns-lookup/spf/lookup-result",
+    "/v1/dmarc/rua/reports",
+    "/v1/dmarc/rua/auth-pass-rates",
+    "/v1/dmarc/rua/volume",
+    "/v1/dmarc/rua/volume-history",
+})
+
+_MAY_HAVE_RUN = "The change may have executed; check the current state before sending it again."
+_NOT_RUN = "Not executed: EasyDMARC rate limit reached. Retry later."
+
+
 class EasyDMARCError(Exception):
-    def __init__(self, status_code: int, message: str):
+    """`ambiguous`: a write was sent but its outcome is unknown. `refused`: the vendor said no, nothing changed."""
+
+    def __init__(self, status_code: int, message: str, *, ambiguous: bool = False, refused: bool | None = None,
+                 retryable: bool | None = None):
         self.status_code = status_code
         self.message = message
+        self.ambiguous = ambiguous
+        if refused is not None:
+            self.refused = refused
+        if retryable is not None:
+            self.retryable = retryable
+        elif ambiguous:
+            self.retryable = False
         super().__init__(f"EasyDMARC API error {status_code}: {message}")
 
     def to_envelope(self) -> str:
         code, retryable = _classify(self.status_code)
+        if self.ambiguous:
+            code, retryable = "upstream_error", False
+        elif isinstance(getattr(self, "retryable", None), bool):
+            retryable = self.retryable
         return error_envelope(code, self.message, retryable)
 
 
@@ -143,7 +172,8 @@ class EasyDMARCClient:
                 if attempt < _MAX_RETRIES:
                     await asyncio.sleep(min(2**attempt, _MAX_BACKOFF_SECONDS))
                     continue
-                raise EasyDMARCError(0, f"{e or type(e).__name__} (token exchange)") from e
+                raise EasyDMARCError(0, f"{e or type(e).__name__} (token exchange; the request itself was not sent)",
+                                     refused=True, retryable=True) from e
 
             if resp.status_code in _RETRYABLE_STATUS and attempt < _MAX_RETRIES:
                 await asyncio.sleep(self._retry_delay(resp, attempt))
@@ -156,11 +186,13 @@ class EasyDMARCClient:
             raise EasyDMARCError(0, f"{last_exc}" if last_exc else "token exchange failed")
 
         if resp.status_code >= 400:
-            raise EasyDMARCError(resp.status_code, self._extract_error(resp))
+            why = (self._extract_error(resp) or "").strip() or f"empty answer (HTTP {resp.status_code})"
+            raise EasyDMARCError(resp.status_code, f"{why} (token exchange failed; the request itself was not sent; retry later)",
+                                 refused=True, retryable=resp.status_code in _RETRYABLE_STATUS)
         body = self._parse_body(resp)
         token = (body or {}).get("access_token") if isinstance(body, dict) else None
         if not token:
-            raise EasyDMARCError(0, "Token exchange succeeded but response had no access_token")
+            raise EasyDMARCError(0, "Token exchange succeeded but response had no access_token", refused=True)
         return token
 
     def _clean_params(self, params: dict | None) -> dict:
@@ -172,7 +204,8 @@ class EasyDMARCClient:
         return await self._request("GET", path, params=params)
 
     async def post(self, path: str, params: dict | None = None, json_body: Any = None) -> Any:
-        return await self._request("POST", path, params=params, json_body=json_body)
+        # queries that EasyDMARC takes as POST get the read handling (retries, redirects, empty answer = null)
+        return await self._request("POST", path, params=params, json_body=json_body, read=path in _POST_READS)
 
     async def patch(self, path: str, json_body: Any = None) -> Any:
         return await self._request("PATCH", path, json_body=json_body)
@@ -180,9 +213,52 @@ class EasyDMARCClient:
     async def delete(self, path: str, params: dict | None = None) -> Any:
         return await self._request("DELETE", path, params=params)
 
-    async def _request(
-        self, method: str, path: str, params: dict | None = None, json_body: Any = None
+    async def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict | None = None,
+        json_body: Any = None,
+        form_body: dict | None = None,
+        content: str | None = None,
+        content_type: str | None = None,
+        multipart_body: dict | None = None,
+        read_only: bool = False,
     ) -> Any:
+        """Generic call for spec-generated tools (`path` is the OpenAPI path, e.g. /v1/domains).
+        Only GET is retried and may follow redirects; a write is sent once, never redirected."""
+        files = None
+        if multipart_body is not None:
+            import json as _json
+
+            files = {k: (None, _json.dumps(v) if isinstance(v, (dict, list)) else str(v)) for k, v in multipart_body.items()}
+        return await self._request(
+            method,
+            path,
+            params=params,
+            json_body=json_body,
+            data=form_body,
+            files=files,
+            content=content.encode() if content is not None else None,
+            content_type=content_type,
+            read=read_only,
+)
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        params: dict | None = None,
+        json_body: Any = None,
+        data: dict | None = None,
+        files: dict | None = None,
+        content: bytes | None = None,
+        content_type: str | None = None,
+        read: bool = False,
+    ) -> Any:
+        write = method.upper() != "GET" and not read
+        retries = 0 if write else _MAX_RETRIES  # a write is sent exactly once
         token = await self._login()
         client = _get_http_client()
         url = f"{self._base_url}{path}"
@@ -191,26 +267,36 @@ class EasyDMARCClient:
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
+        if files is not None or data is not None:
+            headers.pop("Content-Type")
+        if content is not None and content_type:
+            headers["Content-Type"] = content_type
         params = self._clean_params(params)
 
         last_exc: Exception | None = None
-        for attempt in range(_MAX_RETRIES + 1):
+        for attempt in range(retries + 1):
             try:
                 resp = await client.request(
-                    method, url, headers=headers, params=params, json=json_body
+                    method, url, headers=headers, params=params, json=json_body, data=data, files=files, content=content,
+                    follow_redirects=not write,
                 )
             except httpx.RequestError as e:
                 last_exc = e
-                if attempt < _MAX_RETRIES:
+                if attempt < retries:
                     await asyncio.sleep(min(2**attempt, _MAX_BACKOFF_SECONDS))
                     continue
+                if write:
+                    raise EasyDMARCError(0, f"{type(e).__name__}: no answer from EasyDMARC. {_MAY_HAVE_RUN}",
+                                         ambiguous=True) from e
                 raise EasyDMARCError(0, f"{e or type(e).__name__} (url={url})") from e
 
-            if resp.status_code in _RETRYABLE_STATUS and attempt < _MAX_RETRIES:
+            if resp.status_code in _RETRYABLE_STATUS and attempt < retries:
                 delay = self._retry_delay(resp, attempt)
                 await asyncio.sleep(delay)
                 continue
 
+            if write:
+                return self._write_result(resp)
             self._raise_for_status(resp)
             return self._parse_body(resp)
 
@@ -219,6 +305,22 @@ class EasyDMARCClient:
         if last_exc:
             raise EasyDMARCError(0, f"{last_exc}") from last_exc
         raise EasyDMARCError(0, "request failed with no response")
+
+    def _write_result(self, resp: httpx.Response) -> Any:
+        """Outcome of a write that was sent once: only a clear answer is reported as done or refused."""
+        st = resp.status_code
+        if st == 429:
+            raise EasyDMARCError(429, _NOT_RUN, refused=True, retryable=True)
+        if 400 <= st < 500 and st != 408:
+            raise EasyDMARCError(st, self._extract_error(resp), refused=True, retryable=False)
+        if st >= 300:  # redirect, timeout, 5xx: the vendor may or may not have acted
+            raise EasyDMARCError(st, f"HTTP {st} from EasyDMARC. {_MAY_HAVE_RUN}", ambiguous=True)
+        if not resp.content and st != 204:
+            raise EasyDMARCError(st, f"Empty answer (HTTP {st}). {_MAY_HAVE_RUN}", ambiguous=True)
+        body = self._parse_body(resp)
+        if isinstance(body, dict) and set(body) == {"raw_response"}:  # 2xx that is not JSON: gateway page, not the vendor's answer
+            raise EasyDMARCError(st, f"Answer was not JSON (HTTP {st}). {_MAY_HAVE_RUN}", ambiguous=True)
+        return body
 
     def _retry_delay(self, resp: httpx.Response, attempt: int) -> float:
         retry_after = resp.headers.get("Retry-After")
