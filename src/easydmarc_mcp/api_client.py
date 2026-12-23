@@ -180,8 +180,48 @@ class EasyDMARCClient:
     async def delete(self, path: str, params: dict | None = None) -> Any:
         return await self._request("DELETE", path, params=params)
 
+    async def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict | None = None,
+        json_body: Any = None,
+        form_body: dict | None = None,
+        content: str | None = None,
+        content_type: str | None = None,
+        multipart_body: dict | None = None,
+    ) -> Any:
+        """Generic call for spec-generated tools (`path` is the OpenAPI path, e.g. /v1/domains).
+        Only GET is retried; writes are sent once so a 5xx can never duplicate a change."""
+        files = None
+        if multipart_body is not None:
+            import json as _json
+
+            files = {k: (None, _json.dumps(v) if isinstance(v, (dict, list)) else str(v)) for k, v in multipart_body.items()}
+        return await self._request(
+            method,
+            path,
+            params=params,
+            json_body=json_body,
+            data=form_body,
+            files=files,
+            content=content.encode() if content is not None else None,
+            content_type=content_type,
+            retries=_MAX_RETRIES if method == "GET" else 0,
+        )
+
     async def _request(
-        self, method: str, path: str, params: dict | None = None, json_body: Any = None
+        self,
+        method: str,
+        path: str,
+        params: dict | None = None,
+        json_body: Any = None,
+        retries: int = _MAX_RETRIES,
+        data: dict | None = None,
+        files: dict | None = None,
+        content: bytes | None = None,
+        content_type: str | None = None,
     ) -> Any:
         token = await self._login()
         client = _get_http_client()
@@ -191,22 +231,26 @@ class EasyDMARCClient:
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
+        if files is not None or data is not None:
+            headers.pop("Content-Type")
+        if content is not None and content_type:
+            headers["Content-Type"] = content_type
         params = self._clean_params(params)
 
         last_exc: Exception | None = None
-        for attempt in range(_MAX_RETRIES + 1):
+        for attempt in range(retries + 1):
             try:
                 resp = await client.request(
-                    method, url, headers=headers, params=params, json=json_body
+                    method, url, headers=headers, params=params, json=json_body, data=data, files=files, content=content
                 )
             except httpx.RequestError as e:
                 last_exc = e
-                if attempt < _MAX_RETRIES:
+                if attempt < retries:
                     await asyncio.sleep(min(2**attempt, _MAX_BACKOFF_SECONDS))
                     continue
                 raise EasyDMARCError(0, f"{e or type(e).__name__} (url={url})") from e
 
-            if resp.status_code in _RETRYABLE_STATUS and attempt < _MAX_RETRIES:
+            if resp.status_code in _RETRYABLE_STATUS and attempt < retries:
                 delay = self._retry_delay(resp, attempt)
                 await asyncio.sleep(delay)
                 continue
