@@ -94,6 +94,17 @@ def test_secret_tools_say_so_and_only_they_return_it(rpc):
     assert "secret" not in r and "whsec_1" not in json.dumps(r)
 
 
+def test_secret_tool_string_is_not_cut_but_normal_tool_is(rpc):
+    tok = "T" * 2500
+    rpc.state["respond"] = lambda req: httpx.Response(200, json={"objectId": "w", "secret": tok})
+    assert _tool(rpc, "easydmarc_regenerate_secret", {"id": "w"}, OPEN)["secret"] == tok
+    rpc.state["respond"] = lambda req: httpx.Response(200, json={"objectId": "w", "name": "N" * 2500})
+    got = _tool(rpc, "easydmarc_get_webhook_by_object_id", {"id": "w"}, OPEN)
+    assert len(got["name"]) == G.MAX_STR + 1
+    big = G.render({"secret": "T" * 30000}, allow=frozenset({"secret"}), cap=False)
+    assert json.loads(big)["truncated"] and "size limit" in big
+
+
 def test_read_posts_are_retried_like_reads(rpc):
     rpc.state["respond"] = lambda req: httpx.Response(503, json={"message": "x"})
     _tool(rpc, "easydmarc_search_domains", {"body": {"q": 1}}, OPEN)

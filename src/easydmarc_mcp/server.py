@@ -136,7 +136,7 @@ def _more_pages(data) -> bool:
 
 def _page_hint(op, kw, data):
     """When an answer was cut short, say how to get the rest (next page, or how to narrow the request)."""
-    text = generated.render(data)
+    text = generated.render(data, allow=generated.SECRET_OUT.get(op["name"], frozenset()), cap=op["name"] not in generated.SECRET_OUT)
     try:
         body = json.loads(text)
     except ValueError:

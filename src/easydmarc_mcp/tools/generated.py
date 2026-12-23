@@ -228,9 +228,10 @@ def _strip_columnar(o: dict) -> dict:
 
 
 def slim(o: Any, depth: int = 0, refs: frozenset = frozenset(), traits: bool = False, strict: bool = True, hint: str | None = None,
-         allow: frozenset = frozenset()) -> Any:
+         allow: frozenset = frozenset(), cap: bool = True) -> Any:
     """Drop DROP_FIELDS and empty values, cap long strings and lists so responses stay small.
 
+    cap=False (SECRET_OUT tools) keeps long strings whole; the total size limit in render() still applies and says so.
     strict=False (plain reads when DROP_STRICT_ONLY is set) skips the withholding rules and only trims.
     """
     if _held(o, refs, strict):
@@ -253,18 +254,18 @@ def slim(o: Any, depth: int = 0, refs: frozenset = frozenset(), traits: bool = F
                 continue
             if lost and key == "meta" and isinstance(v, dict):
                 v = {m: n for m, n in v.items() if not _COUNT.search(str(m))}  # a count would still tell what was there
-            v = slim(v, depth + 1, refs, traits or key == "traits", strict, hint, allow)
+            v = slim(v, depth + 1, refs, traits or key == "traits", strict, hint, allow, cap)
             if v is None or v == "" or v == [] or v == {}:
                 continue
             out[k] = v
         return out
     if isinstance(o, list):
         o = [v for v in o if not _held(v, refs, strict)]
-        items = [slim(v, depth + 1, refs, traits, strict, hint, allow) for v in o[:MAX_ITEMS]]
+        items = [slim(v, depth + 1, refs, traits, strict, hint, allow, cap) for v in o[:MAX_ITEMS]]
         if len(o) > MAX_ITEMS:
             items.append({"_truncated": f"{len(o) - MAX_ITEMS} more items omitted; {hint or _more_hint()}"})
         return items
-    if isinstance(o, str) and len(o) > MAX_STR:
+    if cap and isinstance(o, str) and len(o) > MAX_STR:
         return o[:MAX_STR] + "…"
     return o
 
@@ -296,10 +297,10 @@ def _no_file_bodies(o: Any) -> Any:
     return o
 
 
-def render(data: Any, params: frozenset = frozenset(), strict: bool = True, allow: frozenset = frozenset()) -> str:
+def render(data: Any, params: frozenset = frozenset(), strict: bool = True, allow: frozenset = frozenset(), cap: bool = True) -> str:
     hint = _more_hint(params)
     refs = frozenset(_refs(data, set())) if strict else frozenset()
-    text = json.dumps(slim(data, refs=refs, strict=strict, hint=hint, allow=allow), ensure_ascii=False, separators=(",", ":"))
+    text = json.dumps(slim(data, refs=refs, strict=strict, hint=hint, allow=allow, cap=cap), ensure_ascii=False, separators=(",", ":"))
     if len(text) > MAX_CHARS:
         text = json.dumps({"truncated": True, "partial": text[:MAX_CHARS], "note": f"Cut at the size limit; {hint}."}, ensure_ascii=False)
     return text
@@ -505,7 +506,8 @@ def _build_fn(op, client_factory, check_grant, guard=None, shape=None):
         if op["cls"] == "restricted_read" and FILE_BODY_KEYS:
             data = _no_file_bodies(data)
         text = shape(op, kw, data) if shape is not None else None  # vendor-specific paging
-        return render(data, frozenset(p["py"] for p in op["params"]), strict=not (DROP_STRICT_ONLY and op["cls"] == "read"), allow=SECRET_OUT.get(op["name"], frozenset())) if text is None else text
+        return render(data, frozenset(p["py"] for p in op["params"]), strict=not (DROP_STRICT_ONLY and op["cls"] == "read"), allow=SECRET_OUT.get(op["name"], frozenset()),
+                      cap=op["name"] not in SECRET_OUT) if text is None else text
 
     fn.__signature__ = inspect.Signature(sig, return_annotation=str)
     fn.__annotations__ = {q.name: q.annotation for q in sig} | {"return": str}  # fastmcp>=2 reads annotations, not __signature__
