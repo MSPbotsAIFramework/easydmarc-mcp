@@ -1,5 +1,31 @@
 """Generated from the vendor OpenAPI spec by t725 gen_tools.py. Do not edit by hand."""
 SPEC_VERSION = '3.0.0'
+# No live account has called any generated tool yet.
+UNTESTED = True
+# Never returned at any depth: secrets and keys, personal contact data and sign-in names, billing amounts, signed or
+# external links, member lists and counts, and free-form fields.
+DROP_PATTERN = (
+    r"(pass[-_\s]?(word|wd|phrase|code)|pwd|secret|token|api[-_\s]?key|credential|psk|private[-_\s]?key|signing[-_\s]?key|"
+    r"e[-_\s]?mail|phone|mobile|username|user[-_\s]?name|login|"
+    r"(first|last|sur|given|family)[-_\s]?name$|subject$|"
+    r"cost(?![-_\s]?cent(er|re))|price|pricing|amount|rate[-_\s]?card|margin|revenue|budget|discount|total|balance|"
+    r"(^|[-_\s])tax|sales[-_\s]?tax|billing|payment|(^|[-_\s])card|(credit|debit|gift|bank)[-_\s]?card|iban|"
+    r"url$|link|href|uri$|^uri|"
+    r"hourly[-_\s]?rate|monthly[-_\s]?fee|billing[-_\s]?rate|charge[-_\s]?rate|(^|[-_\s])fees?$|"
+    r"(setup|set[-_\s]?up|sign[-_\s]?up|late|annual|license|activation|service|processing|one[-_\s]?time|"
+    r"subscription|monthly|connection|onboarding)[-_\s]?fees?$|^(mrr|arr)$|"
+    r"authorization|bearer|jwt|cookie|session[-_\s]?id|(^|[-_\s])otp|otp$|"
+    r"custom[-_\s]?(field|attribute)|user[-_\s]?defined[-_\s]?field|"
+    r"^members?$|member[-_\s]?count|^count$|(?<!ac)count$|number[-_\s]?of[-_\s]?domains|^total|"
+    r"^(notes?|comments?|description|body|payload|udfs?|variables)$|body$|"
+    r"command[-_\s]?lines?|(?<!de)(?<!sub)(?<!tran)(?<!manu)script(s)?$|output(s)?$|std[-_\s]?(out|err)|stdout|stderr|"
+    r"(^|[-_\s])(command|log|memo|remarks?|instructions?)s?$|"
+    r"(error|event|audit|system|debug|access|run|job|activity|change|build|task|console|server|app|application|script)[-_\s]?logs?$|"
+    r"trace(s)?$|messages?$|content(s)?$|(?<!con)text$|details?$|remarks?$|memo$|instructions?$|"
+    r"request[-_\s]?body|automation[-_\s]?params?|uri[-_\s]?params?|connection[-_\s]?string|published[-_\s]?id|report[-_\s]?access|"
+    r"^(owners?|contacts?|users?|(created|updated|modified)[-_\s]?by)$)"
+)
+# DNS record data (record, value, txt, rdata) is deliberately not matched: lookup tools return it as the answer.
 OPS = [{'name': 'easydmarc_create_domains_batch',
   'method': 'POST',
   'path': '/v1/domains/batch',
@@ -63,7 +89,7 @@ OPS = [{'name': 'easydmarc_create_domains_batch',
               'item': None,
               'enum': None,
               'csv': False,
-              'desc': 'Number of items per page'},
+              'desc': 'Items per page, at most 50. For more, request the next page number.'},
              {'py': 'page',
               'wire': 'page',
               'loc': 'query',
@@ -440,7 +466,7 @@ OPS = [{'name': 'easydmarc_create_domains_batch',
  {'name': 'easydmarc_list_plans',
   'method': 'GET',
   'path': '/v1/partners/plans',
-  'cls': 'read',
+  'cls': 'restricted_read',
   'summary': 'List plans. Returns all plans available to the partner, including pricing information, feature sets, and billing details. '
              'Use this endpoint to discover sellable plans and prices for subscription assignment.',
   'params': [],
@@ -449,7 +475,7 @@ OPS = [{'name': 'easydmarc_create_domains_batch',
  {'name': 'easydmarc_get_current_partner',
   'method': 'GET',
   'path': '/v1/partners/me',
-  'cls': 'read',
+  'cls': 'restricted_read',
   'summary': 'Get the current partner. Returns the partner the credentials belong to, including its billing-management type. Use this to '
              'discover whether the partner manages customer plans itself (RESELLER) or may only provision Trial (0 cost) plans (STANDARD) '
              '— this endpoint is the source of truth for that flag.',
@@ -459,7 +485,7 @@ OPS = [{'name': 'easydmarc_create_domains_batch',
  {'name': 'easydmarc_list_subscriptions',
   'method': 'GET',
   'path': '/v1/partners/subscriptions',
-  'cls': 'read',
+  'cls': 'restricted_read',
   'summary': 'List subscriptions for an organization. Retrieves all subscriptions for a given organization, including expired and '
              'cancelled subscriptions.',
   'params': [{'py': 'organization_id',
@@ -623,7 +649,7 @@ OPS = [{'name': 'easydmarc_create_domains_batch',
  {'name': 'easydmarc_list_invoices',
   'method': 'GET',
   'path': '/v1/partners/invoices',
-  'cls': 'read',
+  'cls': 'restricted_read',
   'summary': 'List invoices for an organization. Retrieves all invoices for a given organization.',
   'params': [{'py': 'organization_id',
               'wire': 'organizationId',
@@ -648,7 +674,7 @@ OPS = [{'name': 'easydmarc_create_domains_batch',
  {'name': 'easydmarc_get_invoice',
   'method': 'GET',
   'path': '/v1/partners/invoices/{invoiceId}',
-  'cls': 'read',
+  'cls': 'restricted_read',
   'summary': 'Get invoice details. Retrieves a specific invoice by ID.',
   'params': [{'py': 'invoice_id',
               'wire': 'invoiceId',
@@ -1650,10 +1676,7 @@ OPS = [{'name': 'easydmarc_create_domains_batch',
   'method': 'GET',
   'path': '/v1/workspaces',
   'cls': 'read',
-  'summary': "List an organization's workspaces. The workspaces of one organization that the caller can reach, one page at a time. Pages "
-             'are 1-based. Sorted by name (default) or creation time. Requires membership on the organization: a caller who reaches none '
-             'of its workspaces gets an empty page, not an error. `memberCount` is omitted unless `includeMemberCount=true`: counting '
-             'resolves every member of eve…',
+  'summary': "List an organization's workspaces, one page at a time (sorted by name or creation time). Requires membership on the organization.",
   'params': [{'py': 'organization_id',
               'wire': 'organizationId',
               'loc': 'query',
@@ -1663,23 +1686,13 @@ OPS = [{'name': 'easydmarc_create_domains_batch',
               'enum': None,
               'csv': False,
               'desc': "The owning organization's objectId."},
-             {'py': 'include_member_count',
-              'wire': 'includeMemberCount',
-              'loc': 'query',
-              'req': False,
-              'type': 'boolean',
-              'item': None,
-              'enum': None,
-              'csv': False,
-              'desc': 'When true, each workspace carries memberCount. Default false: counting walks every member of every workspace on the '
-                      'page and costs about a second per workspace with a large membership.'},
              {'py': 'order',
               'wire': 'order',
               'loc': 'query',
               'req': False,
               'type': 'string',
               'item': None,
-              'enum': None,
+              'enum': ['ASC', 'DESC'],
               'csv': False,
               'desc': 'Sort direction: ASC (default) or DESC.'},
              {'py': 'page',
@@ -1699,14 +1712,14 @@ OPS = [{'name': 'easydmarc_create_domains_batch',
               'item': None,
               'enum': None,
               'csv': False,
-              'desc': 'Page size (default 20, max 100).'},
+              'desc': 'Items per page, at most 50 (default 20). For more, request the next page number.'},
              {'py': 'sort_by',
               'wire': 'sortBy',
               'loc': 'query',
               'req': False,
               'type': 'string',
               'item': None,
-              'enum': None,
+              'enum': ['name', 'createdAt'],
               'csv': False,
               'desc': 'Sort key: name (default) or createdAt.'}],
   'body': None,

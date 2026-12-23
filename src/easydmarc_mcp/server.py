@@ -1,4 +1,5 @@
 import contextvars
+import json
 from collections.abc import Callable
 
 from mcp.server.fastmcp import FastMCP
@@ -7,8 +8,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ._json import error_envelope
 from .api_client import EasyDMARCClient
 from .config import Settings
+from .tools import generated
 
 # Per-request credential isolation via contextvars.
 # GatewayTokenMiddleware sets this before the MCP handler runs.
@@ -93,6 +96,52 @@ class GatewayTokenMiddleware:
             _gateway_creds_var.reset(ctx_token)
 
 
+MAX_PAGE_SIZE = 50
+
+
+async def _page_guard(op, kw, client):
+    """Refuse a page size above the cap before anything is sent."""
+    size = kw.get("page_size")
+    if isinstance(size, (int, float)) and not isinstance(size, bool) and (size > MAX_PAGE_SIZE or size < 1):
+        return error_envelope("invalid_argument", f"page_size must be between 1 and {MAX_PAGE_SIZE}", False)
+    return None
+
+
+def _cut(node) -> bool:
+    """True when the rendered answer carries a truncation marker (parsed, so spacing does not matter)."""
+    if isinstance(node, dict):
+        if node.get("truncated") is True and "partial" in node:
+            return True
+        if "_truncated" in node:
+            return True
+        return any(_cut(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_cut(v) for v in node)
+    return False
+
+
+def _page_hint(op, kw, data):
+    """When an answer was cut short, say how to get the rest (next page, or how to narrow the request)."""
+    text = generated.render(data)
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return None
+    if not _cut(body):
+        return None
+    if any(p["py"] == "page" for p in op["params"]):
+        page = int(kw.get("page") or 1)
+        note = (f"Output was cut short. Ask for a smaller page_size, or call again with page={page + 1} "
+                "for the next page; items omitted here are not repeated there.")
+    else:
+        names = [p["py"] for p in op["params"] if not p["req"]]
+        extra = f" Optional filters on this tool: {', '.join(names)}." if names else ""
+        note = ("Output was cut short and this tool has no paging. Narrow the request (a single domain or id, "
+                "a shorter date range, or a more specific filter) to get the rest." + extra)
+    body = {**body, "note": note} if isinstance(body, dict) else {"result": body, "note": note}
+    return json.dumps(body, ensure_ascii=False)
+
+
 def create_mcp_server(settings: Settings, check_grant=None) -> FastMCP:
     """Build the FastMCP server instance and register all EasyDMARC tools."""
     # DNS-rebinding protection is a browser-oriented safeguard that rejects
@@ -162,8 +211,6 @@ def create_mcp_server(settings: Settings, check_grant=None) -> FastMCP:
     reports.register(mcp, client_factory)
     failure_reports.register(mcp, client_factory)
 
-    from .tools import generated
-
-    generated.register(mcp, client_factory, check_grant=check_grant)
+    generated.register(mcp, client_factory, check_grant=check_grant, guard=_page_guard, shape=_page_hint)
 
     return mcp
