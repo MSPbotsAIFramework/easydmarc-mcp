@@ -224,6 +224,7 @@ class EasyDMARCClient:
         content: str | None = None,
         content_type: str | None = None,
         multipart_body: dict | None = None,
+        read_only: bool = False,
     ) -> Any:
         """Generic call for spec-generated tools (`path` is the OpenAPI path, e.g. /v1/domains).
         Only GET is retried and may follow redirects; a write is sent once, never redirected."""
@@ -241,6 +242,7 @@ class EasyDMARCClient:
             files=files,
             content=content.encode() if content is not None else None,
             content_type=content_type,
+            read=read_only,
 )
 
     async def _request(
@@ -315,7 +317,10 @@ class EasyDMARCClient:
             raise EasyDMARCError(st, f"HTTP {st} from EasyDMARC. {_MAY_HAVE_RUN}", ambiguous=True)
         if not resp.content and st != 204:
             raise EasyDMARCError(st, f"Empty answer (HTTP {st}). {_MAY_HAVE_RUN}", ambiguous=True)
-        return self._parse_body(resp)
+        body = self._parse_body(resp)
+        if isinstance(body, dict) and set(body) == {"raw_response"}:  # 2xx that is not JSON: gateway page, not the vendor's answer
+            raise EasyDMARCError(st, f"Answer was not JSON (HTTP {st}). {_MAY_HAVE_RUN}", ambiguous=True)
+        return body
 
     def _retry_delay(self, resp: httpx.Response, attempt: int) -> float:
         retry_after = resp.headers.get("Retry-After")

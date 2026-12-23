@@ -98,6 +98,10 @@ EXPECT = (lambda p: p)
 BY = {o["name"]: o for o in OPS}
 
 
+def BY_PARAMS(name):
+    return {p["py"] for p in BY[name]["params"]}
+
+
 def _val(p):
     t = p["type"]
     if t == "array":
@@ -118,8 +122,6 @@ def _args(op):
     a = {p["py"]: _val(p) for p in op["params"]}
     if op["body"]:
         a["body"] = _body(op)
-    if op["cls"] in ("write", "high_risk"):
-        a["confirm"] = True
     return a
 
 
@@ -226,10 +228,7 @@ async def test_gating_and_meta(name):
         route = mock.route().mock(return_value=httpx.Response(200, json={}))
         assert "unauthorized" in _text(await app.call_tool(name, _args(op)))
         app2 = _app(grant=lambda n: n == name)
-        if op["cls"] in ("write", "high_risk"):
-            a = _args(op)
-            a["confirm"] = False
-            assert "invalid_argument" in _text(await app2.call_tool(name, a))
+        assert "confirm" not in BY_PARAMS(name)
         # grant for a different tool must not unlock this one
         app3 = _app(grant=lambda n: n != name)
         assert "unauthorized" in _text(await app3.call_tool(name, _args(op)))
@@ -248,7 +247,7 @@ async def test_error_envelope(name):
             data = json.loads(_text(await app.call_tool(name, _args(op))))
         assert data["error"]["code"] == code and data["error"]["http_status"] == status
         write = op["cls"] in ("write", "high_risk")
-        assert data["error"]["retryable"] is (status == 429 or (status == 500 and not write and op["method"] == "GET"))
+        assert data["error"]["retryable"] is (status == 429 or (status == 500 and not write))
 
 
 @pytest.mark.asyncio
@@ -264,7 +263,7 @@ async def test_network_error_returns_envelope(monkeypatch, exc_cls):
     seen = set()
     for op in OPS:
         write = op["cls"] in ("write", "high_risk")
-        if write in seen or (write is False and op["method"] != "GET" and not False):
+        if write in seen:
             continue
         seen.add(write)
         data = json.loads(_text(await app.call_tool(op["name"], _args(op))))

@@ -120,6 +120,20 @@ def _cut(node) -> bool:
     return False
 
 
+def _more_pages(data) -> bool:
+    """True when the vendor says there is another page (the totals themselves are withheld from the answer)."""
+    if not isinstance(data, dict):
+        return False
+    for d in (data, data.get("meta") if isinstance(data.get("meta"), dict) else {}):
+        if d.get("hasNextPage") is True:
+            return True
+        cur = d.get("currentPage", d.get("page"))
+        pages = d.get("totalPages", d.get("pageCount"))
+        if isinstance(cur, (int, float)) and isinstance(pages, (int, float)) and pages > cur:
+            return True
+    return False
+
+
 def _page_hint(op, kw, data):
     """When an answer was cut short, say how to get the rest (next page, or how to narrow the request)."""
     text = generated.render(data)
@@ -127,11 +141,11 @@ def _page_hint(op, kw, data):
         body = json.loads(text)
     except ValueError:
         return None
-    if not _cut(body):
+    if not _cut(body) and not _more_pages(data):
         return None
     if any(p["py"] == "page" for p in op["params"]):
         page = int(kw.get("page") or 1)
-        note = (f"Output was cut short. Ask for a smaller page_size, or call again with page={page + 1} "
+        note = (f"{'Output was cut short' if _cut(body) else 'More results exist'}. Ask for a smaller page_size, or call again with page={page + 1} "
                 "for the next page; items omitted here are not repeated there.")
     else:
         names = [p["py"] for p in op["params"] if not p["req"]]

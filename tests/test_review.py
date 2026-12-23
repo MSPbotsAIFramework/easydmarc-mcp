@@ -49,25 +49,55 @@ def _tool(rpc, name, args=None, headers=None):
     return json.loads(res["content"][0]["text"])
 
 
-def test_registered_reads_are_only_plain_reads(rpc):
+def test_all_classes_registered_only_behind_the_header(rpc):
     plain = {t["name"] for t in rpc("tools/list")["tools"]}
     opened = {t["name"]: t for t in rpc("tools/list", headers=OPEN)["tools"]}
     new = set(opened) - plain
-    assert new == {o["name"] for o in READS} and len(new) == 19
-    assert not new & set(DEMOTED)
-    assert all(o["cls"] == "restricted_read" for o in OPS if o["name"] in DEMOTED)
+    assert new == {o["name"] for o in OPS} and len(new) == 97
+    assert {o["cls"] for o in OPS} == {"read", "restricted_read", "write", "high_risk"}
     assert all(opened[n]["_meta"]["requiresExplicitGrant"] is True for n in new)
-    assert all(opened[n]["annotations"]["readOnlyHint"] is True for n in new)
+    for o in OPS:
+        a = opened[o["name"]]["annotations"]
+        assert a["readOnlyHint"] is (o["cls"] in ("read", "restricted_read")), o["name"]
+        if o["cls"] == "high_risk" or o["method"] == "DELETE":
+            assert a["destructiveHint"] is True, o["name"]
+        assert "confirm" not in opened[o["name"]]["inputSchema"].get("properties", {}), o["name"]
 
 
 @pytest.mark.parametrize("name", DEMOTED)
-def test_demoted_tool_answers_like_a_missing_one(rpc, name):
-    for headers in (None, OPEN):
-        got = rpc("tools/call", {"name": name, "arguments": {}}, headers)
-        miss = rpc("tools/call", {"name": "easydmarc_no_such_tool", "arguments": {}}, headers)
-        assert got["isError"] and miss["isError"]
-        assert got["content"][0]["text"].replace(name, "X") == miss["content"][0]["text"].replace("easydmarc_no_such_tool", "X")
+def test_sensitive_read_is_refused_without_header(rpc, name):
+    got = rpc("tools/call", {"name": name, "arguments": {}})
+    miss = rpc("tools/call", {"name": "easydmarc_no_such_tool", "arguments": {}})
+    assert got["isError"] and got["content"][0]["text"].replace(name, "X") == miss["content"][0]["text"].replace("easydmarc_no_such_tool", "X")
     assert not rpc.state["sent"]
+
+
+SECRET_TOOLS = {"easydmarc_create_webhook", "easydmarc_regenerate_secret", "easydmarc_create_magic_link", "easydmarc_download_eml",
+                "easydmarc_download_attachment", "easydmarc_download_all_attachments", "easydmarc_get_invoice_pdf_url"}
+
+
+def test_secret_tools_say_so_and_only_they_return_it(rpc):
+    from easydmarc_mcp.tools import generated_notes as N
+    assert set(N.SECRET_OUT) == SECRET_TOOLS
+    opened = {t["name"]: t for t in rpc("tools/list", headers=OPEN)["tools"]}
+    for n, t in opened.items():
+        assert t["description"].startswith("Returns a password / secret in plain text.") is (n in SECRET_TOOLS), n
+    body = {"data": {"downloadUrl": "https://s3/x?sig=1", "url": "https://login/x", "secret": "whsec_1", "name": "w"}}
+    assert "whsec_1" in G.render(body, allow=G.SECRET_OUT["easydmarc_regenerate_secret"])
+    assert "https://login/x" in G.render(body, allow=G.SECRET_OUT["easydmarc_create_magic_link"])
+    out = G.render(body)
+    assert "whsec_1" not in out and "https://" not in out
+    rpc.state["respond"] = lambda req: httpx.Response(200, json={"objectId": "w", "secret": "whsec_1"})
+    r = _tool(rpc, "easydmarc_regenerate_secret", {"id": "w"}, OPEN)
+    assert r["secret"] == "whsec_1"
+    r = _tool(rpc, "easydmarc_get_webhook_by_object_id", {"id": "w"}, OPEN)
+    assert "secret" not in r and "whsec_1" not in json.dumps(r)
+
+
+def test_read_posts_are_retried_like_reads(rpc):
+    rpc.state["respond"] = lambda req: httpx.Response(503, json={"message": "x"})
+    _tool(rpc, "easydmarc_search_domains", {"body": {"q": 1}}, OPEN)
+    assert len(rpc.state["sent"]) > 1
 
 
 def test_gated_read_is_refused_without_header_and_sends_nothing(rpc):
@@ -387,3 +417,24 @@ def test_no_page_tool_gets_narrowing_hint(rpc):
     out = json.loads(_page_hint(op, {}, [{"id": i} for i in range(80)]))
     assert "no paging" in out["note"] and "Narrow" in out["note"] and "page=" not in out["note"]
     assert _page_hint(op, {}, [{"id": 1}]) is None
+
+
+def test_non_json_200_to_a_write_is_unknown(rpc):
+    rpc.state["respond"] = lambda req: httpx.Response(200, text="<html>gateway</html>")
+    for tool in (CREATE, ("easydmarc_create_workspace", {"organization_id": "o", "body": {"name": "w"}})):
+        r = _tool(rpc, *tool, headers=OPEN)
+        assert "may have executed" in json.dumps(r) or "may already have been carried out" in json.dumps(r)
+        assert r["error"]["retryable"] is False
+
+
+def test_next_page_hint_when_vendor_reports_more_pages(rpc):
+    rpc.state["respond"] = lambda req: httpx.Response(200, json={"data": [{"id": 1}], "totalCount": 120, "currentPage": 1, "totalPages": 6})
+    r = _tool(rpc, "easydmarc_get_audit_logs", {"organization_id": "o"}, OPEN)
+    assert "page=2" in r["note"]
+
+
+def test_audit_filters_cannot_probe_withheld_values():
+    for n in ("easydmarc_get_audit_logs", "easydmarc_export_audit_logs"):
+        assert not {"user_emails", "search"} & {p["py"] for o in OPS if o["name"] == n for p in o["params"]}
+    out = G.render({"actor": {"id": "u", "fullName": "J D", "avatar": "x"}, "addressLine": "1 St", "addressZip": "1"})
+    assert out == '{"actor":{"id":"u"}}'
